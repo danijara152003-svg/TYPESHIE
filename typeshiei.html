@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>TYPE SPRINT - VOLUME BOOST</title>
+    <style>
+        :root { --neon-blue: #00f2ff; --neon-pink: #ff00ff; --neon-yellow: #fdf004; --error-red: #ff3131; }
+        * { box-sizing: border-box; touch-action: manipulation; }
+        body { margin: 0; background: #05050a; color: white; font-family: 'Courier New', monospace; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
+
+        .hud { width: 100%; padding: 10px; display: flex; justify-content: space-around; background: #000; border-bottom: 2px solid var(--neon-pink); font-size: 0.9rem; z-index: 10; }
+        .stat { color: var(--neon-pink); font-weight: bold; }
+
+        #race-track { position: relative; flex-grow: 1; background: linear-gradient(to bottom, #05050a 0%, #111 100%); overflow: hidden; }
+        
+        /* Contenedor del Jugador (Auto + Input) */
+        #player-container { 
+            position: absolute; left: 50px; top: 50%; transform: translateY(-50%);
+            display: flex; flex-direction: column; align-items: center; gap: 10px;
+            transition: left 0.5s ease; z-index: 5;
+        }
+
+        #player-car { font-size: 3.5rem; filter: drop-shadow(0 0 10px var(--neon-blue)); }
+
+        #type-area { 
+            background: rgba(0, 0, 0, 0.8); border: 2px solid var(--neon-yellow); 
+            color: var(--neon-yellow); font-family: 'Courier New', monospace; 
+            font-size: 1.2rem; text-align: center; outline: none; padding: 8px;
+            border-radius: 5px; width: 180px; box-shadow: 0 0 15px rgba(253, 240, 4, 0.3);
+        }
+
+        #barrier { 
+            position: absolute; right: -400px; top: 30%; width: 350px; 
+            background: rgba(0, 0, 0, 0.9); border: 3px solid var(--neon-blue);
+            padding: 20px; border-radius: 10px; box-shadow: 0 0 20px var(--neon-blue);
+            transition: right 6.5s linear; 
+        }
+
+        .overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.95); z-index: 100; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; }
+        button { background: #000; color: var(--neon-blue); border: 2px solid var(--neon-blue); padding: 20px 40px; font-size: 1.5rem; cursor: pointer; font-weight: bold; margin-top: 20px; position: relative; z-index: 110; }
+        
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <audio id="snd-wall" loop><source src="wall.mp3" type="audio/mpeg"></audio>
+    <audio id="snd-shot"><source src="shot.mp3" type="audio/mpeg"></audio>
+    <audio id="snd-win"><source src="WIN.mp3" type="audio/mpeg"></audio>
+    <audio id="snd-lose"><source src="Lose.mp3" type="audio/mpeg"></audio>
+
+    <div class="hud">
+        <div>LIVES: <span id="lives-display" class="stat" style="color:var(--error-red)">7</span></div>
+        <div>PROGRESS: <span id="progress-display" class="stat">0/15</span></div>
+    </div>
+
+    <div id="race-track">
+        <div id="player-container">
+            <div id="player-car">🏎️</div>
+            <input type="text" id="type-area" placeholder="TYPE..." autocomplete="off">
+        </div>
+        
+        <div id="barrier" class="hidden">
+            <p id="sentence-text" style="font-size: 1.1rem; margin-bottom: 15px;"></p>
+            <p style="font-size: 0.8rem; color: #888;">COMPLETE THE MODAL:</p>
+        </div>
+
+        <div id="start-screen" class="overlay">
+            <h1 style="color: var(--neon-yellow); font-size: 3rem;">TYPE SPRINT</h1>
+            <button id="btn-start">START RACE</button>
+        </div>
+
+        <div id="end-screen" class="overlay hidden">
+            <h1 id="end-status">RACE OVER</h1>
+            <div id="feedback-area" style="color: #00ff41; font-size: 0.8rem; margin: 15px; max-height: 150px; overflow-y: auto;"></div>
+            <button onclick="location.reload()">RETRY</button>
+        </div>
+    </div>
+
+    <script>
+        const barrier = document.getElementById('barrier');
+        const sentenceText = document.getElementById('sentence-text');
+        const typeArea = document.getElementById('type-area');
+        const progressEl = document.getElementById('progress-display');
+        const livesEl = document.getElementById('lives-display');
+        
+        const audios = { 
+            wall: document.getElementById('snd-wall'), 
+            shot: document.getElementById('snd-shot'), 
+            win: document.getElementById('snd-win'), 
+            lose: document.getElementById('snd-lose') 
+        };
+
+        // AJUSTE DE VOLUMEN AL 150% (1.5)
+        const MASTER_VOLUME = 1.5;
+        Object.values(audios).forEach(a => a.volume = Math.min(MASTER_VOLUME, 1.0)); // Los elementos <audio> topan en 1.0, pero el sintetizador puede ir más allá.
+
+        let currentRound = 0, lives = 7, gameActive = false;
+        let musicInterval;
+
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        
+        function playBackgroundMusic() {
+            const notes = [110, 123, 130, 146, 164, 196]; 
+            let step = 0;
+            musicInterval = setInterval(() => {
+                if (!gameActive) { clearInterval(musicInterval); return; }
+                const oscillator = audioCtx.createOscillator();
+                const gainNode = audioCtx.createGain();
+                oscillator.type = 'sawtooth';
+                oscillator.frequency.setValueAtTime(notes[step % notes.length], audioCtx.currentTime);
+                
+                // Volumen de música escalado al 150% de su base original
+                gainNode.gain.setValueAtTime(0.06, audioCtx.currentTime); 
+                gainNode.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.4);
+                
+                oscillator.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+                oscillator.start();
+                oscillator.stop(audioCtx.currentTime + 0.4);
+                step++;
+            }, 250);
+        }
+
+        const db = [
+            { s: "You ____ study for the exam.", ans: "should", d: "SHOULD: Se usa para dar consejos." },
+            { s: "I ____ play the piano since I was 5.", ans: "can", d: "CAN: Expresa habilidad." },
+            { s: "We ____ not smoke here.", ans: "must", d: "MUST NOT: Expresa prohibición." },
+            { s: "____ I go to the bathroom?", ans: "may", d: "MAY: Pedir permiso formal." },
+            { s: "It ____ rain later, look at the clouds.", ans: "might", d: "MIGHT: Posibilidad remota." },
+            { s: "You ____ listen to your teachers.", ans: "must", d: "MUST: Obligación fuerte." },
+            { s: "She ____ not arrive on time today.", ans: "might", d: "MIGHT: Incertidumbre." },
+            { s: "We ____ wear uniforms at UDLA.", ans: "must", d: "MUST: Regla institucional." },
+            { s: "You ____ eat more vegetables.", ans: "should", d: "SHOULD: Recomendación de salud." },
+            { s: "____ you speak English fluently?", ans: "can", d: "CAN: Habilidad lingüística." },
+            { s: "They ____ not be here yet.", ans: "might", d: "MIGHT: Especulación." },
+            { s: "You ____ tell anyone the secret.", ans: "mustn't", d: "MUSTN'T: Prohibición." },
+            { s: "I ____ run 10 kilometers.", ans: "can", d: "CAN: Capacidad física." },
+            { s: "It's cold, you ____ wear a coat.", ans: "should", d: "SHOULD: Consejo práctico." },
+            { s: "____ I take your order?", ans: "may", d: "MAY: Ofrecimiento formal." }
+        ];
+
+        document.getElementById('btn-start').onclick = () => {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            gameActive = true;
+            playBackgroundMusic();
+            audios.wall.play();
+            document.getElementById('start-screen').classList.add('hidden');
+            nextRound();
+        };
+
+        function nextRound() {
+            if (currentRound >= db.length) { endGame(true); return; }
+            if (!gameActive) return;
+
+            typeArea.value = "";
+            typeArea.focus();
+            sentenceText.innerText = db[currentRound].s;
+            barrier.classList.remove('hidden');
+            barrier.style.right = "-400px";
+            
+            setTimeout(() => { if(gameActive) barrier.style.right = "80%"; }, 100);
+
+            clearTimeout(this.collisionTimeout);
+            this.collisionTimeout = setTimeout(() => {
+                if (gameActive) { loseLife(); nextRound(); }
+            }, 6600); 
+        }
+
+        typeArea.oninput = () => {
+            if (!gameActive) return;
+            if (typeArea.value.toLowerCase().trim() === db[currentRound].ans.toLowerCase()) {
+                clearTimeout(this.collisionTimeout);
+                audios.shot.currentTime = 0;
+                audios.shot.play();
+                barrier.style.right = "110%";
+                currentRound++;
+                progressEl.innerText = `${currentRound}/15`;
+                setTimeout(() => { if (gameActive) nextRound(); }, 500);
+            }
+        };
+
+        function loseLife() {
+            lives--;
+            livesEl.innerText = lives;
+            audios.lose.currentTime = 0;
+            audios.lose.play();
+            if (lives <= 0) endGame(false);
+        }
+
+        function endGame(win) {
+            gameActive = false;
+            clearTimeout(this.collisionTimeout);
+            clearInterval(musicInterval);
+            audios.wall.pause();
+            document.getElementById('end-screen').classList.remove('hidden');
+            const feedbackArea = document.getElementById('feedback-area');
+            feedbackArea.innerHTML = "";
+            db.slice(0, currentRound).forEach(item => {
+                feedbackArea.innerHTML += `> ${item.d}<br>`;
+            });
+            document.getElementById('end-status').innerText = win ? "CHAMPION!" : "CRASHED!";
+            if (win) audios.win.play();
+        }
+    </script>
+</body>
+</html>
